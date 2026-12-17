@@ -28,9 +28,15 @@ class AdsManagerTest {
     private var online = true
     private var adFree = false
 
+    private var ageGroup = AgeGroup.UNKNOWN
+    private val agesAskedWith = mutableListOf<Activity?>()
+
     private fun TestScope.manager(config: AdsConfig = AdsConfig("unit-1", rewardedUnitId = "rewarded-1")) = AdsManager(
         consent, sdk, flags, { onScreen }, config, backgroundScope, { now }, { online }, { adFree },
-    )
+    ) { activity ->
+        agesAskedWith += activity
+        ageGroup
+    }
 
     /** Consent gathered at launch, ads allowed: the SDK starts and an ad is preloaded. */
     private fun TestScope.started(): AdsManager = manager().also {
@@ -361,6 +367,55 @@ class AdsManagerTest {
         assertEquals(1, sdk.loads)
     }
 
+    @Test
+    fun `a known child gets child treatment before the consent request and the SDK start`() = runTest {
+        ageGroup = AgeGroup.CHILD
+        started()
+        assertEquals(listOf(adConfigFor(AgeGroup.CHILD)), sdk.ages)
+        assertEquals("UMP told the user is under age", listOf(true), consent.underAge)
+        assertEquals(1, sdk.initialized)
+        assertEquals("asked once, with the launch activity", listOf<Activity?>(activity), agesAskedWith)
+    }
+
+    @Test
+    fun `adults and unknown ages keep today's consent request`() = runTest {
+        ageGroup = AgeGroup.ADULT
+        started()
+        assertEquals(listOf(AgeAdConfig()), sdk.ages)
+        assertEquals(listOf(false), consent.underAge)
+    }
+
+    @Test
+    fun `a teen's consent retry before a rewarded ad keeps the under-age tag`() = runTest {
+        ageGroup = AgeGroup.TEEN
+        consent.canRequest = false
+        val ads = manager()
+        ads.gatherConsent(activity)
+        runCurrent()
+        consent.onUpdate = { consent.canRequest = true }
+        ads.showForReward()
+        assertEquals(listOf(true, true), consent.underAge)
+        assertEquals("asked once per launch", 1, agesAskedWith.size)
+    }
+
+    @Test
+    fun `the age is asked at launch even when ads are removed`() = runTest {
+        adFree = true
+        ageGroup = AgeGroup.CHILD
+        started()
+        assertEquals(listOf<Activity?>(activity), agesAskedWith)
+        assertEquals(0, sdk.initialized)
+    }
+
+    @Test
+    fun `the SDK started outside the launch flow still gets the age first`() = runTest {
+        ageGroup = AgeGroup.TEEN
+        manager().preload()
+        runCurrent()
+        assertEquals(listOf(adConfigFor(AgeGroup.TEEN)), sdk.ages)
+        assertEquals(1, sdk.initialized)
+    }
+
     private class FakeConsent : ConsentGateway {
         var canRequest = true
         var privacyRequired = false
@@ -370,7 +425,10 @@ class AdsManagerTest {
         var onPrivacyOptions: () -> Unit = {}
         val privacyShownOn = mutableListOf<Activity>()
 
-        override suspend fun update(activity: Activity) {
+        val underAge = mutableListOf<Boolean>()
+
+        override suspend fun update(activity: Activity, underAgeOfConsent: Boolean) {
+            underAge += underAgeOfConsent
             updates++
             waitOnUpdate?.await()
             onUpdate()
@@ -395,6 +453,12 @@ class AdsManagerTest {
         var closeAd: CompletableDeferred<Unit>? = null
         val shownOn = mutableListOf<Activity>()
         val shown get() = shownOn.size
+
+        val ages = mutableListOf<AgeAdConfig>()
+
+        override fun applyAge(config: AgeAdConfig) {
+            ages += config
+        }
 
         override suspend fun initialize() {
             initialized++

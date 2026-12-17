@@ -232,3 +232,8 @@ Non-blocking choices Claude made with its default; owner validates later.
 
 | Date | Decision | Default taken | Status |
 |------|----------|---------------|--------|
+| 2026-12-17 | Age signals: library, no wrapper | `com.google.android.play:age-signals:0.0.6` called directly from `:core:ads` (`PlayAgeSignals.kt`, `AgeSignals.kt`), same behaviour and mapping as Block Daily, Brick Shatter and Critter Logic | To validate |
+| 2026-12-17 | Age signals: only where sharing is mandatory | Access is requested only when Play lists `MANDATORY_SHARING` (California, Brazil, Texas...): Play shows no prompt there. Elsewhere the request could show a Play prompt and the app has no age UI, so nothing is asked = today's behaviour | To validate |
+| 2026-12-17 | Age signals: what changes | Under 13: AdMob `AgeRestrictedTreatment.CHILD`, max rating G, non-personalised requests (`npa=1`), UMP `tagForUnderAgeOfConsent`. 13 to 17: `AgeRestrictedTreatment.TEEN`, max rating T (console is MA), non-personalised requests, UMP under-age tag. 18+ or unknown: unchanged. No Firebase Analytics in the app, so nothing to turn off there | To validate |
+| 2026-12-17 | Age signals: timing | Asked at launch from `gatherConsent`, before the consent request and `MobileAds.initialize`, also when ads are removed; waits at most 3 s, the screen never waits. Error or timeout: the last answer kept, else today's behaviour. A late answer is kept for the next launch | To validate |
+| 2026-12-17 | Age signals: Play terms | Used only to make ads safer for minors (Play Age Signals terms: never ad targeting, profiling or analytics). Only the group name is stored on the phone (`age_signals` preferences); nothing is sent anywhere | To validate |

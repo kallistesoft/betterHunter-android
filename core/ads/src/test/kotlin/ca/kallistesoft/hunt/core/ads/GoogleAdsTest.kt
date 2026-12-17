@@ -4,11 +4,14 @@ import android.app.Activity
 import android.content.Context
 import ca.kallistesoft.hunt.core.testing.ScreenshotDevice
 import com.google.android.gms.ads.AdError
+import com.google.ads.mediation.admob.AdMobAdapter
 import com.google.android.gms.ads.AdRequest
+import com.google.android.gms.ads.AgeRestrictedTreatment
 import com.google.android.gms.ads.FullScreenContentCallback
 import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
 import com.google.android.gms.ads.OnUserEarnedRewardListener
+import com.google.android.gms.ads.RequestConfiguration
 import com.google.android.gms.ads.initialization.OnInitializationCompleteListener
 import com.google.android.gms.ads.interstitial.InterstitialAd
 import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
@@ -31,6 +34,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -189,5 +193,42 @@ class GoogleAdsTest {
         runCurrent()
         callback.captured.onAdFailedToShowFullScreenContent(mockk<AdError>())
         assertFalse(failed.await())
+    }
+
+    @Test
+    fun `a known minor's treatment goes to the SDK and into every ad request`() = runTest {
+        mockkStatic(MobileAds::class, InterstitialAd::class)
+        every { MobileAds.getRequestConfiguration() } returns RequestConfiguration.Builder().build()
+        val applied = slot<RequestConfiguration>()
+        every { MobileAds.setRequestConfiguration(capture(applied)) } returns Unit
+        val request = slot<AdRequest>()
+        every { InterstitialAd.load(context, "unit-1", capture(request), any()) } returns Unit
+        val sdk = GoogleAdsSdk(context, StandardTestDispatcher(testScheduler))
+
+        sdk.applyAge(adConfigFor(AgeGroup.CHILD))
+        assertEquals(AgeRestrictedTreatment.CHILD, applied.captured.ageRestrictedTreatment)
+        assertEquals("G", applied.captured.maxAdContentRating)
+        backgroundScope.async { sdk.loadInterstitial("unit-1") }
+        runCurrent()
+        assertEquals("1", request.captured.getNetworkExtrasBundle(AdMobAdapter::class.java)?.getString("npa"))
+
+        sdk.applyAge(adConfigFor(AgeGroup.TEEN))
+        assertEquals(AgeRestrictedTreatment.TEEN, applied.captured.ageRestrictedTreatment)
+        assertEquals("T", applied.captured.maxAdContentRating)
+    }
+
+    @Test
+    fun `adults and unknown ages change neither the SDK nor the requests`() = runTest {
+        mockkStatic(MobileAds::class)
+        GoogleAdsSdk(context).applyAge(adConfigFor(AgeGroup.ADULT))
+        verify(exactly = 0) { MobileAds.setRequestConfiguration(any()) }
+        assertNull(requestConfiguration(AgeAdConfig()))
+        assertNull(adRequest(AgeAdConfig()).getNetworkExtrasBundle(AdMobAdapter::class.java)?.getString("npa"))
+    }
+
+    @Test
+    fun `the consent request carries the under-age tag only for a known minor`() {
+        assertTrue(consentParameters(underAgeOfConsent = true).isTagForUnderAgeOfConsent)
+        assertFalse(consentParameters(underAgeOfConsent = false).isTagForUnderAgeOfConsent)
     }
 }

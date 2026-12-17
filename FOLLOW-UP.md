@@ -386,14 +386,22 @@ asking any user to share their age, and can say whether sharing is mandatory for
 developer requests the signal when the app is downloaded and launched, and the answer then counts as knowing the user's
 age. Brazil's Digital ECA covers apps that minors are likely to use. With ads that matters: a known under-13 user must
 not get personalised ads (COPPA too). Not legal advice: check Google's docs, including "Regional age-related
-protections on Play" for Alabama HB 161, and the law texts before building. Not started: record only.
+protections on Play" for Alabama HB 161, and the law texts before building.
 
-- [ ] At launch, ask the Play Age Signals API for the user's age range and keep the answer. No answer or an error =
-      today's behaviour.
-- [ ] Under 13: AdMob child-directed treatment on (`tagForChildDirectedTreatment`), non-personalised ads only, ad
-      content rating G.
-- [ ] 13 to 17: under-age-of-consent tag on (`tagForUnderAgeOfConsent`), ad content rating at most T.
-- [ ] Adult or unknown: unchanged (T rating, consent flow as today).
-- [ ] Kotlin: call the `com.google.android.play:age-signals` library directly, then `MobileAds.setRequestConfiguration(...)` before the first ad loads.
-- [ ] Check the Data safety form and the privacy page still match.
-- [ ] Release before January 2027.
+Built 2026-12-17 (PR "Age signals", `core/ads` `AgeSignals.kt` + `PlayAgeSignals.kt`, decisions in DECISIONS.md):
+
+- [x] At launch, ask the Play Age Signals API (`com.google.android.play:age-signals:0.0.6`) for the user's age range
+      and keep the answer. Asked only where Play makes sharing mandatory (no Play prompt there). No answer, an error or
+      more than 3 s = the last answer kept, else today's behaviour.
+- [x] Under 13: AdMob child treatment (`AgeRestrictedTreatment.CHILD`, which replaces the deprecated
+      `tagForChildDirectedTreatment`), non-personalised ads only (`npa=1`), ad content rating G, UMP under-age tag.
+- [x] 13 to 17: teen treatment (`AgeRestrictedTreatment.TEEN`), ad content rating at most T, non-personalised ads,
+      UMP under-age tag.
+- [x] Adult or unknown: unchanged (consent flow as today).
+- [x] Kotlin: the library called directly, then `MobileAds.setRequestConfiguration(...)` before `MobileAds.initialize`
+      and the consent request.
+- [ ] Check the Data safety form and the privacy page still match (nothing new leaves the phone: only the age group
+      is stored on it). *Owner*
+- [ ] Release before January 2027 (owner's decision), after the R8 smoke test (`tools/build_release.sh`). Test first
+      with a Play license tester (FakeAgeSignalsManager is not wired in: the real API answers only for installs from
+      Play).
