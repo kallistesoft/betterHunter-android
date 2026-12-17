@@ -9,12 +9,16 @@ import ca.kallistesoft.hunt.core.ads.AdConsent
 import ca.kallistesoft.hunt.core.ads.AdFree
 import ca.kallistesoft.hunt.core.ads.AdsConfig
 import ca.kallistesoft.hunt.core.ads.AdsManager
+import ca.kallistesoft.hunt.core.ads.AgeSignals
 import ca.kallistesoft.hunt.core.ads.GoogleAdsSdk
 import ca.kallistesoft.hunt.core.ads.InterstitialAds
+import ca.kallistesoft.hunt.core.ads.PlayAgeSignalSource
+import ca.kallistesoft.hunt.core.ads.PrefsAgeGroupStore
 import ca.kallistesoft.hunt.core.ads.ResumedActivity
 import ca.kallistesoft.hunt.core.ads.RewardedAds
 import ca.kallistesoft.hunt.core.ads.UmpConsent
 import ca.kallistesoft.hunt.core.flags.FeatureFlags
+import com.google.android.play.agesignals.AgeSignalsManagerFactory
 import com.google.android.ump.UserMessagingPlatform
 import dagger.Module
 import dagger.Provides
@@ -39,16 +43,24 @@ internal object AdsModule {
         // Created when the activity is injected, before it resumes: the first resumed activity is seen.
         val resumed = ResumedActivity()
         (context.applicationContext as Application).registerActivityLifecycleCallbacks(resumed)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        // Play Age Signals (California, Brazil): asked once per launch, the group kept for the next one.
+        val ageSignals = AgeSignals(
+            source = PlayAgeSignalSource { AgeSignalsManagerFactory.create(context.applicationContext) },
+            store = PrefsAgeGroupStore({ context.getSharedPreferences(PrefsAgeGroupStore.FILE, Context.MODE_PRIVATE) }),
+            scope = scope,
+        )
         return AdsManager(
             consent = UmpConsent(UserMessagingPlatform.getConsentInformation(context)),
             sdk = GoogleAdsSdk(context),
             flags = flags,
             currentActivity = resumed::get,
             config = config,
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+            scope = scope,
             clock = SystemClock::elapsedRealtime,
             isOnline = { online(context) },
             adFree = adFree,
+            ageGroup = ageSignals::load,
         )
     }
 

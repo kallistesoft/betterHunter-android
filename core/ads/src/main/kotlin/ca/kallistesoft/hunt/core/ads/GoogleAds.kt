@@ -2,11 +2,15 @@ package ca.kallistesoft.hunt.core.ads
 
 import android.app.Activity
 import android.content.Context
+import android.os.Bundle
+import com.google.ads.mediation.admob.AdMobAdapter
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdRequest
+import com.google.android.gms.ads.AgeRestrictedTreatment
 import com.google.android.gms.ads.FullScreenContentCallback
 import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
+import com.google.android.gms.ads.RequestConfiguration
 import com.google.android.gms.ads.interstitial.InterstitialAd
 import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
 import com.google.android.gms.ads.rewarded.RewardedAd
@@ -23,8 +27,11 @@ import kotlin.coroutines.resume
 
 /** The consent SDK, as [AdsManager] needs it. Errors (offline, no form configured) only end the call. */
 internal interface ConsentGateway {
-    /** Refreshes the consent information, then shows the consent form if the user's region requires it. */
-    suspend fun update(activity: Activity)
+    /**
+     * Refreshes the consent information, then shows the consent form if the user's region requires it.
+     * [underAgeOfConsent]: the user is a known minor (age signals), so the form is told so.
+     */
+    suspend fun update(activity: Activity, underAgeOfConsent: Boolean = false)
 
     fun canRequestAds(): Boolean
 
@@ -35,6 +42,9 @@ internal interface ConsentGateway {
 
 /** The Mobile Ads SDK, as [AdsManager] needs it. */
 internal interface AdsSdk {
+    /** Age signals: a known minor's treatment, set before [initialize] and used by every ad request after it. */
+    fun applyAge(config: AgeAdConfig)
+
     suspend fun initialize()
 
     /** A loaded interstitial, or null when none could be loaded (no fill, offline). */
@@ -56,10 +66,10 @@ internal fun interface Rewarded {
 
 /** Google's User Messaging Platform. */
 internal class UmpConsent(private val info: ConsentInformation) : ConsentGateway {
-    override suspend fun update(activity: Activity) = suspendCancellableCoroutine { done ->
+    override suspend fun update(activity: Activity, underAgeOfConsent: Boolean) = suspendCancellableCoroutine { done ->
         info.requestConsentInfoUpdate(
             activity,
-            ConsentRequestParameters.Builder().build(),
+            consentParameters(underAgeOfConsent),
             { UserMessagingPlatform.loadAndShowConsentFormIfRequired(activity) { done.resume(Unit) } },
             { done.resume(Unit) },
         )
@@ -75,11 +85,40 @@ internal class UmpConsent(private val info: ConsentInformation) : ConsentGateway
     }
 }
 
+/** The UMP request: the under-age tag only for a known minor, otherwise as today (no tag). */
+internal fun consentParameters(underAgeOfConsent: Boolean): ConsentRequestParameters =
+    ConsentRequestParameters.Builder().apply { if (underAgeOfConsent) setTagForUnderAgeOfConsent(true) }.build()
+
+/** The AdMob request configuration for [config], or null when nothing changes (adults, unknown age). */
+internal fun requestConfiguration(config: AgeAdConfig): RequestConfiguration? {
+    if (config.unchanged) return null
+    return MobileAds.getRequestConfiguration().toBuilder().apply {
+        when (config.treatment) {
+            AgeTreatment.CHILD -> setAgeRestrictedTreatment(AgeRestrictedTreatment.CHILD)
+            AgeTreatment.TEEN -> setAgeRestrictedTreatment(AgeRestrictedTreatment.TEEN)
+            null -> Unit
+        }
+        config.maxAdContentRating?.let(::setMaxAdContentRating)
+    }.build()
+}
+
+/** An ad request: non-personalised (`npa=1`) for a known minor, as today otherwise. */
+internal fun adRequest(config: AgeAdConfig): AdRequest = AdRequest.Builder().apply {
+    if (config.nonPersonalizedAds) addNetworkExtrasBundle(AdMobAdapter::class.java, Bundle().apply { putString("npa", "1") })
+}.build()
+
 /** Google Mobile Ads. Initialised off the main thread ([background]), as Google recommends. */
 internal class GoogleAdsSdk(
     private val context: Context,
     private val background: CoroutineDispatcher = Dispatchers.IO,
 ) : AdsSdk {
+    private var age = AgeAdConfig()
+
+    override fun applyAge(config: AgeAdConfig) {
+        age = config
+        requestConfiguration(config)?.let(MobileAds::setRequestConfiguration)
+    }
+
     override suspend fun initialize() = withContext(background) {
         suspendCancellableCoroutine { done -> MobileAds.initialize(context) { done.resume(Unit) } }
     }
@@ -88,7 +127,7 @@ internal class GoogleAdsSdk(
         InterstitialAd.load(
             context,
             unitId,
-            AdRequest.Builder().build(),
+            adRequest(age),
             object : InterstitialAdLoadCallback() {
                 override fun onAdLoaded(ad: InterstitialAd) = done.resume(GoogleInterstitial(ad))
 
@@ -101,7 +140,7 @@ internal class GoogleAdsSdk(
         RewardedAd.load(
             context,
             unitId,
-            AdRequest.Builder().build(),
+            adRequest(age),
             object : RewardedAdLoadCallback() {
                 override fun onAdLoaded(ad: RewardedAd) = done.resume(GoogleRewarded(ad))
 

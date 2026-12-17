@@ -23,7 +23,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  * - a loaded ad older than [AD_LIFETIME_MILLIS] is dropped (AdMob doesn't serve stale ones) and loaded again;
  * - a rewarded ad is never skipped by going offline: no network means no reward. It's given without an ad only when
  *   the user can't cause it: ads turned off by us (config, `ads_enabled`), or no ad available while online (P14);
- * - while the user has paid to remove ads ([adFree], P15), nothing loads or shows and rewards are given at once.
+ * - while the user has paid to remove ads ([adFree], P15), nothing loads or shows and rewards are given at once;
+ * - age signals ([ageGroup], California and Brazil): asked at launch, before the consent request and the SDK start; a
+ *   known minor gets child or teen treatment, a lower content rating, non-personalised requests and the UMP under-age
+ *   tag. Adults and unknown ages are unchanged.
  *
  * Runs on the main thread ([scope] and callers), as the SDKs require; [clock] is the elapsed real time in ms.
  */
@@ -37,6 +40,7 @@ internal class AdsManager(
     private val clock: () -> Long,
     private val isOnline: () -> Boolean,
     private val adFree: AdFree,
+    private val ageGroup: suspend (Activity?) -> AgeGroup,
 ) : InterstitialAds, RewardedAds, AdConsent {
     private val privacyRequired = MutableStateFlow(false)
     override val privacyOptionsRequired: StateFlow<Boolean> = privacyRequired.asStateFlow()
@@ -49,13 +53,16 @@ internal class AdsManager(
     private var rewardedLoading: Deferred<Rewarded?>? = null
     private var rewarded: Rewarded? = null
     private var rewardedLoadedAt = 0L
+    private var age: Deferred<AgeAdConfig>? = null
 
     override fun gatherConsent(activity: Activity) {
         if (!config.enabled) return
         scope.launch {
+            // Age signals first (at most 3 s, never in the way of the screen): they shape the consent request and ads.
+            val minor = age(activity).underAgeOfConsent
             // Consent given on an earlier launch: ads can start while the information is refreshed.
             startIfAllowed()
-            consent.update(activity)
+            consent.update(activity, minor)
             privacyRequired.value = consent.privacyOptionsRequired()
             startIfAllowed()
         }
@@ -93,7 +100,7 @@ internal class AdsManager(
         if (!isOnline()) return RewardOutcome.OFFLINE
         val activity = currentActivity() ?: return RewardOutcome.NOT_EARNED
         // Consent not settled yet (the launch request failed offline): ask now rather than skip the ad.
-        if (!consent.canRequestAds()) consent.update(activity)
+        if (!consent.canRequestAds()) consent.update(activity, age(activity).underAgeOfConsent)
         if (!consent.canRequestAds()) return RewardOutcome.NO_ADS
         val ad = withTimeoutOrNull(REWARDED_WAIT_MILLIS) { loadRewarded().await() }
         rewarded = null
@@ -120,8 +127,15 @@ internal class AdsManager(
     private suspend fun initialize() {
         if (!initialized) {
             initialized = true
+            age(currentActivity())
             sdk.initialize()
         }
+    }
+
+    /** This launch's age treatment, asked once and handed to the SDK before it starts. */
+    private suspend fun age(activity: Activity?): AgeAdConfig {
+        val pending = age ?: scope.async { adConfigFor(ageGroup(activity)).also(sdk::applyAge) }.also { age = it }
+        return pending.await()
     }
 
     private suspend fun adsOn(): Boolean =
